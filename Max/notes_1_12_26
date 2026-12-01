@@ -2,6 +2,9 @@ When I came in bags_clean_table were demo107
 
  DATASET IDLE demo114 - it means that dataset is already recoreded
 
+
+Recordintg data for 31d + 13d + 13d
+
 Mu records [108; 123] 
 
 Bad records: 110 114 115
@@ -12,11 +15,13 @@ Bad records: 110 114 115
 
 Recordintg correction for 31d + 13c +  13c
 
+my demos [38, 56]
+bad records: []
+
+18 good records
+
 To run the policy
 
 cd ~/Kosenkov/vr-dagger
 export POLICY_PATH="$PWD/outputs/train/diffusion_ur3_clean_table_dagger_v3_run1/checkpoints/010000/pretrained_model"
 bash scripts/workflow.sh policy --execute
-
-my demos [38, 56]
-bad records: []
