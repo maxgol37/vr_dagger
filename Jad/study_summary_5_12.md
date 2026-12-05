@@ -110,6 +110,40 @@ Measured only on the bags used for training, with idle time at the start and end
 - **The cost of corrections is supervision:** watching every policy run took about 4× more presence time (1,596 s vs 375 s).
 - **If the operator only watches the first 2–3 runs per round** to learn where the policy fails, and then records only the corrections, the correction effort drops to about **577–688 s**. This is an estimate under an idealized protocol, not how the data was recorded.
 
+### 5.1 Cumulative operator time per model
+
+This table includes the 31 shared base demonstrations (448 s of active time). Only normal-pace data is counted; idle time is removed. For demonstrations, hands-on time and presence time are the same.
+
+| Model | Data | Hands-on time (operator moves the arm) | Presence time (including watching the policy) | All 3 phases |
+|---|---|---|---|---|
+| v3 | 31d | 448 s (7.5 min) | 448 s | 0/14 |
+| v4 | 31d + 13d | 636 s (10.6 min) | 636 s | 1/13 |
+| v5 | 31d + 13d + 13d | 823 s (13.7 min) | 823 s | 2 successful |
+| v6, table pace *(planned)* | 31d + 13d + 13d + 13d | ≈ 1,010 s (16.8 min) | ≈ 1,010 s | to measure |
+| v6, fast demos *(planned)* | 31d + 13d + 13d + 13d fast | ≈ 940 s (15.7 min) | ≈ 940 s | to measure |
+| dagger_v3 | 31d + 12c | 667 s (11.1 min) | 1,092 s (18.2 min) | 2/14 |
+| dagger_v4 | 31d + 12c + 12c | 744 s (12.4 min) | 1,682 s (28.0 min) | 6/14 |
+| dagger_v5 off8 | 31d + 12c + 12c + 12c | 795 s (13.3 min) | 2,043 s (34.1 min) | 11/13* |
+
+The planned v6 rows are estimates:
+- **Table pace:** 13 × 14.4 s, the mean active time of the earlier demonstrations.
+- **Fast demos:** 13 × 9.0 s, the mean of the fast demonstrations recorded on 5 Dec.
+
+\* dagger_v5 also differs in action offset (8), the backend fix and DDIM steps (10), so its result is not from the corrections alone.
+
+**Added per round:**
+
+| | Round 1 | Round 2 | Round 3 |
+|---|---|---|---|
+| Demonstrations | 188 s | 187 s | (≈ 188 s planned) |
+| Corrections, hands-on | 219 s | 77 s | 51 s |
+| Corrections, presence | 644 s | 590 s | 361 s |
+
+**Reading the tables:**
+- **For less hands-on time, corrections give much more:** dagger_v4 used 744 s for 6/14, while v5 used 823 s for about 2 successes.
+- **Corrections get cheaper each round** (219 s, then 77 s, then 51 s of hands-on time) as the policy needs fewer and shorter corrections. A round of 13 demonstrations always costs about 188 s.
+- **The cost of corrections is presence time,** about 2× that of the demonstration branch, because the operator watches the policy before taking over.
+
 ## 6. Time spent
 
 | Activity | Time |
