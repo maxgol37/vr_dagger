@@ -1,0 +1,159 @@
+cd ~/Kosenkov/vr-dagger
+git branch --show-current
+M=$PWD/outputs/train
+OPTS="--gripper-mode hysteresis --gripper-open-threshold 0.3 --gripper-close-threshold 0.5 --action-steps 10"
+
+POLICY_PATH=$M/diffusion_ur3_clean_table_v3_run1/checkpoints/010000/pretrained_model        bash scripts/workflow.sh policy --execute   # 31d
+POLICY_PATH=$M/diffusion_ur3_clean_table_v4_run1/checkpoints/010000/pretrained_model        bash scripts/workflow.sh policy --execute   # 31d+13d
+POLICY_PATH=$M/diffusion_ur3_clean_table_v5_run1/checkpoints/010000/pretrained_model        bash scripts/workflow.sh policy --execute   # 31d+13d+13d
+POLICY_PATH=$M/diffusion_ur3_clean_table_dagger_v3_run1/checkpoints/010000/pretrained_model bash scripts/workflow.sh policy --execute   # 31d+12c
+POLICY_PATH=$M/diffusion_ur3_clean_table_dagger_v4_run1/checkpoints/010000/pretrained_model bash scripts/workflow.sh policy --execute   # 31d+12c+12c
+
+uv run --frozen python scripts/smolvla_rollout.py $OPTS --execute --policy $M/smolvla_ur3_clean_table_v3_run1/checkpoints/020000/pretrained_model        # 31d
+uv run --frozen python scripts/smolvla_rollout.py $OPTS --execute --policy $M/smolvla_ur3_clean_table_v4_run1/checkpoints/020000/pretrained_model        # 31d+13d
+uv run --frozen python scripts/smolvla_rollout.py $OPTS --execute --policy $M/smolvla_ur3_clean_table_v5_run1/checkpoints/020000/pretrained_model        # 31d+13d+13d
+uv run --frozen python scripts/smolvla_rollout.py $OPTS --execute --policy $M/smolvla_ur3_clean_table_dagger_v3_run1/checkpoints/020000/pretrained_model # 31d+12c
+uv run --frozen python scripts/smolvla_rollout.py $OPTS --execute --policy $M/smolvla_ur3_clean_table_dagger_v4_run1/checkpoints/020000/pretrained_model # 31d+12c+12c
+
+
+Here's the full cycle. All commands run from `~/Kosenkov/vr-dagger` on branch `smolvla` unless noted. Replace the episode numbers with your real ones.
+
+## 0. Before recording (each session)
+```bash
+cd ~/Kosenkov/ur3-vr-teleoperation
+ROS_DOMAIN_ID=77 ROS_LOCALHOST_ONLY=0 ./scripts/run.sh up
+./scripts/run.sh mode VR
+docker exec ur3-vr-teleoperation-teleop-1 bash -c 'source /opt/ros/humble/setup.bash; ros2 topic echo --once /joint_states --field position' | sed -n 6p
+df -h /media/isr-lab-4/Main | tail -1
+cd ~/Kosenkov/vr-dagger
+bash scripts/workflow.sh cameras
+```
+- The `docker exec` line prints wrist_3; it must be about **−0.2**. If it's near −3.3, turn the wrist back first.
+- The `df` line shows free space on Main: each episode needs about 3 GB.
+
+Only one recorder can own the B button. Stop one before starting the other.
+
+## 1a. Record normal demonstrations → `data/bags_clean_table/`
+```bash
+bash scripts/workflow.sh record corrections stop
+bash scripts/workflow.sh record demonstration start
+bash scripts/workflow.sh record demonstration logs
+```
+1. Press **B** to start the episode.
+2. Do the task with VR (hold the Trigger).
+3. Press **B** to stop.
+
+The log shows `demoN`. When you're done:
+```bash
+bash scripts/workflow.sh record demonstration stop
+ls data/bags_clean_table | sort -V | tail -15
+```
+
+## 1b. Record corrections → `data/bags_dagger/`
+**Terminal 1, recorder:**
+```bash
+bash scripts/workflow.sh record demonstration stop
+bash scripts/workflow.sh record corrections start
+bash scripts/workflow.sh record corrections logs
+```
+**Terminal 2, the policy you want to correct.** Use one of these:
+```bash
+# Diffusion, e.g. the newest DAgger model:
+POLICY_PATH=$PWD/outputs/train/diffusion_ur3_clean_table_dagger_v4_run1/checkpoints/010000/pretrained_model bash scripts/workflow.sh policy --execute
+# or SmolVLA:
+OPTS="--gripper-mode hysteresis --gripper-open-threshold 0.3 --gripper-close-threshold 0.5 --action-steps 10"
+uv run --frozen python scripts/smolvla_rollout.py $OPTS --execute --policy $PWD/outputs/train/smolvla_ur3_clean_table_dagger_v4_run1/checkpoints/020000/pretrained_model
+```
+The recorder only reports ready once the policy runner is up.
+
+**Each correction episode:**
+1. Reset the scene.
+2. Press **B** to start recording.
+3. Press **p** so the policy drives.
+4. When it goes wrong, press **v**, release the Trigger, then press it again and correct.
+5. Press **B** to stop.
+
+⚠️ **Press v at least once in every episode.** Without a takeover, the episode contains no correction and can't be converted.
+
+When you're done:
+```bash
+bash scripts/workflow.sh record corrections stop
+ls data/bags_dagger | sort -V | tail -15
+```
+Then press **q** in terminal 2.
+
+## 2a. Convert and merge demonstrations → new dataset `v6`
+```bash
+DEMOS="124 125 126"
+for n in $DEMOS; do
+  bash scripts/workflow.sh convert inspect data/bags_clean_table/demo$n --selection demonstration | grep -E '"conversion_ready"|target_pose'
+done
+for n in $DEMOS; do
+  bash scripts/workflow.sh convert convert data/bags_clean_table/demo$n \
+    --root data/lerobot_clean_table_v3/demo$n --selection demonstration || echo "FAILED demo$n"
+done 2>&1 | tee outputs/train/logs/convert_v6.log
+grep FAILED outputs/train/logs/convert_v6.log
+bash scripts/workflow.sh merge demonstration --source data/lerobot_clean_table_v3 \
+  --root data/lerobot/ur3_clean_table_v6 --validation-demos 47 56 64 74 85
+python3 -c "import json;d=json.load(open('data/lerobot/ur3_clean_table_v6/merge_provenance.json'));print(d['total_episodes'],'episodes',d['total_frames'],'frames  new:',d['total_frames']-34797)"
+```
+- **`DEMOS`:** put only your **good** new demos here. The merge takes every converted demo in `data/lerobot_clean_table_v3`, so never convert bad ones.
+- **The `inspect` loop checks each bag first.** Every bag should show `"conversion_ready": true` and a `target_pose` count greater than 0.
+- **The last line prints the size:** expect 62 + the number of new demos as episodes. "new" is the frames added compared to v5.
+
+## 2b. Convert and merge corrections → new dataset `dagger_v5`
+```bash
+CORR="64 65 66"
+for n in $CORR; do
+  bash scripts/workflow.sh convert convert data/bags_dagger/demo$n \
+    --root data/lerobot_dagger_v5/demo$n --selection corrections --pause-policy include || echo "FAILED demo$n"
+done 2>&1 | tee outputs/train/logs/convert_dagger_v5.log
+grep FAILED outputs/train/logs/convert_dagger_v5.log
+R1=$(for n in 22 23 24 25 26 27 29 30 32 33 35 36; do printf 'data/lerobot_dagger_v3/demo%s ' $n; done)
+R2=$(for n in 44 45 46 49 50 53 54 55 56 58 61 63; do printf 'data/lerobot_dagger_v4/demo%s ' $n; done)
+R3=$(for n in $CORR; do printf 'data/lerobot_dagger_v5/demo%s ' $n; done)
+bash scripts/workflow.sh merge corrections --demonstrations data/lerobot/ur3_clean_table_v3 \
+  --corrections $R1 $R2 $R3 --root data/lerobot/ur3_clean_table_dagger_v5
+python3 -c "import json;d=json.load(open('data/lerobot/ur3_clean_table_dagger_v5/merge_provenance.json'));print(d['total_episodes'],'episodes',d['total_frames'],'frames  new:',d['total_frames']-28489,' exports:',len(d['correction_exports']),' val:',d['validation_demos'])"
+```
+- **`CORR`:** your new correction numbers. A `FAILED` line usually means that episode had no VR takeover; leave it out of `R3`.
+- **R1 and R2 are the existing rounds;** R3 is the new one.
+- **The last line prints the size.** Expect exports = 24 + the number of new corrections, and validation demos [47, 56, 64, 74, 85]. "new" is the frames added compared to dagger_v4.
+
+## 3. Train
+**Diffusion** (about 12 min). Set `DS` to the new dataset name, `v6` or `dagger_v5`:
+```bash
+DS=v6
+ACTUAL_DATASET_ROOT="$PWD/data/lerobot/ur3_clean_table_$DS" \
+ACTUAL_TRAIN_OUTPUT="$PWD/outputs/train/diffusion_ur3_clean_table_${DS}_run1" \
+ACTUAL_TRAIN_STEPS=10000 \
+bash scripts/workflow.sh train --save_freq=1000 --job_name=diffusion_ur3_clean_table_${DS}_run1 \
+  2>&1 | tee outputs/train/logs/diffusion_ur3_clean_table_${DS}_run1.log
+```
+
+**SmolVLA** (about 2 h 15 min). Run it in `tmux`, with nothing else using the GPU:
+```bash
+DS=v6
+ROOT="$PWD/data/lerobot/ur3_clean_table_$DS"
+SPLIT=$(python3 -c "import json;p=json.load(open('$ROOT/merge_provenance.json'));print((len(p['validation_demos'])-0.5)/p['total_episodes'])")
+uv run --frozen lerobot-train \
+  --policy.path=lerobot/smolvla_base --policy.device=cuda --policy.push_to_hub=false \
+  --policy.empty_cameras=1 \
+  '--rename_map={"observation.images.external":"observation.images.camera1","observation.images.wrist":"observation.images.camera2"}' \
+  --dataset.repo_id=local/ur3-clean-table-${DS//_/-} --dataset.root="$ROOT" \
+  --dataset.video_backend=pyav --dataset.eval_split="$SPLIT" \
+  --batch_size=32 --num_workers=4 --log_freq=50 --env_eval_freq=0 \
+  --seed=42 --steps=20000 --save_freq=5000 --eval_steps=1000 --max_eval_samples=128 \
+  --output_dir="$PWD/outputs/train/smolvla_ur3_clean_table_${DS}_run1" --job_name=smolvla_ur3_clean_table_${DS}_run1 \
+  2>&1 | tee outputs/train/logs/smolvla_ur3_clean_table_${DS}_run1.log
+```
+In the SmolVLA log, check the line `Train/eval split: N train, 5 eval`.
+
+## 4. Run the new models
+```bash
+POLICY_PATH=$PWD/outputs/train/diffusion_ur3_clean_table_v6_run1/checkpoints/010000/pretrained_model bash scripts/workflow.sh policy --execute
+uv run --frozen python scripts/smolvla_rollout.py $OPTS --execute --policy $PWD/outputs/train/smolvla_ur3_clean_table_v6_run1/checkpoints/020000/pretrained_model
+```
+The second command needs `OPTS` from step 1b in the same terminal.
+
+Paste the output of the `ls`, `inspect` and merge-check lines and I'll verify them before you train.
